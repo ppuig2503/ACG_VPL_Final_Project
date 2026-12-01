@@ -45,6 +45,8 @@ void VplShader::generateVPLs(const std::vector<Shape*>& objList, const std::vect
                              int numPaths, int maxDepth)
 {
     vplList.clear();
+    beginVisibilityTile();
+    visibilityRayCount = 0;
     if (lsList.empty() || numPaths <= 0 || maxDepth <= 0)
         return;
 
@@ -93,6 +95,32 @@ void VplShader::generateVPLs(const std::vector<Shape*>& objList, const std::vect
             ray = Ray(hit.itsPoint, next, ray.depth + 1);
         }
     }
+}
+
+void VplShader::setVisibilityGrouping(bool enabled)
+{
+    groupVisibility = enabled;
+    beginVisibilityTile();
+    visibilityRayCount = 0;
+}
+
+void VplShader::beginVisibilityTile() const
+{
+    visibilityGroups.clear();
+}
+
+VplShader::VisibilityGroup& VplShader::findVisibilityGroup(const Intersection& hit) const
+{
+    constexpr double maxDistance = 0.15; // World units in the Cornell Box.
+    constexpr double minNormalDot = 0.99;
+    for (VisibilityGroup& group : visibilityGroups) {
+        const Intersection& rep = group.representative;
+        if (rep.shape == hit.shape && dot(rep.normal, hit.normal) >= minNormalDot
+            && (rep.itsPoint - hit.itsPoint).lengthSq() <= maxDistance * maxDistance)
+            return group;
+    }
+    visibilityGroups.push_back({hit, std::vector<signed char>(vplList.size(), -1)});
+    return visibilityGroups.back();
 }
 
 Vector3D VplShader::computeColor(const Ray& r, const std::vector<Shape*>& objList, const std::vector<LightSource*>& lsList) const
@@ -173,7 +201,10 @@ Vector3D VplShader::computeColor(const Ray& r, const std::vector<Shape*>& objLis
             }
 
             // INDIRECT RADIANCE (connect this hit to each precomputed VPL)
-            for (const VPL& vpl : vplList) {
+            VisibilityGroup* group = groupVisibility && r.depth == 0 && !vplList.empty()
+                ? &findVisibilityGroup(its) : nullptr;
+            for (size_t i = 0; i < vplList.size(); ++i) {
+                const VPL& vpl = vplList[i];
                 Vector3D wi = vpl.pos - its.itsPoint;
                 double distance = wi.length();
                 if (distance <= 2 * Epsilon)
@@ -183,8 +214,33 @@ Vector3D VplShader::computeColor(const Ray& r, const std::vector<Shape*>& objLis
                          * fmax(0, dot(vpl.normal, -wi_normalized)) / (distance * distance);
                 G = std::min(G, maxGeometry);
 
-                Ray shadowRay(its.itsPoint, wi_normalized, 0, Epsilon, distance - Epsilon);
-                if (G > 0.0 && !Utils::hasIntersection(shadowRay, objList)) {
+                if (G <= 0.0)
+                    continue;
+
+                bool visible;
+                if (group) {
+                    signed char& cached = group->visibility[i];
+                    if (cached < 0) {
+                        const Vector3D offset = vpl.pos - group->representative.itsPoint;
+                        const double length = offset.length();
+                        // If the representative coincides with the light, test this point directly.
+                        const bool valid = length > 2 * Epsilon;
+                        const Ray shadowRay = valid
+                            ? Ray(group->representative.itsPoint, offset / length, 0, Epsilon, length - Epsilon)
+                            : Ray(its.itsPoint, wi_normalized, 0, Epsilon, distance - Epsilon);
+                        ++visibilityRayCount;
+                        visible = !Utils::hasIntersection(shadowRay, objList);
+                        if (valid)
+                            cached = visible;
+                    } else {
+                        visible = cached != 0;
+                    }
+                } else {
+                    ++visibilityRayCount;
+                    visible = !Utils::hasIntersection(
+                        Ray(its.itsPoint, wi_normalized, 0, Epsilon, distance - Epsilon), objList);
+                }
+                if (visible) {
                     Vector3D brdf = its.shape->getMaterial().getReflectance(its.normal, wo, wi_normalized);
                     color += vpl.flux * brdf * G;
                 }

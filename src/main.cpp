@@ -163,33 +163,29 @@ void raytrace(Camera* &cam, const Shader* shader, Film* &film,
     // Main raytracing loop
     // Out-most loop invariant: we have rendered lin lines
 
-    for(size_t lin=0; lin<resY; lin++)
+    const auto* vplShader = dynamic_cast<const VplShader*>(shader);
+    constexpr size_t tileSize = 4;
+    for (size_t tileY = 0; tileY < resY; tileY += tileSize)
     {
-        // Show progression 
-        double progress = (double)lin / double(resY);
+        double progress = (double)tileY / double(resY);
         Utils::printProgress(progress);
 
-        // Inner loop invariant: we have rendered col columns
-        for(size_t col=0; col<resX; col++)
-        {
-            // Compute the pixel position in NDC
-            double x = (double)(col + 0.5) / resX;
-            double y = (double)(lin + 0.5) / resY;
-            // Generate the camera ray
-            Ray cameraRay = cam->generateRay(x, y);
-            Vector3D pixelColor = Vector3D(0.0);
-            int i = spp;
-            while (i > 0) {
-                // Generate the camera ray
-                Ray cameraRay = cam->generateRay(x, y);
-                // Compute ray color according to the used shader
-                pixelColor += shader->computeColor(cameraRay, *objectsList, *lightSourceList);
-                i--;
+        for (size_t tileX = 0; tileX < resX; tileX += tileSize) {
+            if (vplShader)
+                vplShader->beginVisibilityTile();
+            for (size_t lin = tileY; lin < std::min(tileY + tileSize, resY); ++lin) {
+                for (size_t col = tileX; col < std::min(tileX + tileSize, resX); ++col) {
+                    const double x = (col + 0.5) / resX;
+                    const double y = (lin + 0.5) / resY;
+                    Vector3D pixelColor(0.0);
+                    for (int sample = 0; sample < spp; ++sample) {
+                        Ray cameraRay = cam->generateRay(x, y);
+                        pixelColor += shader->computeColor(cameraRay, *objectsList, *lightSourceList);
+                    }
+                    pixelColor /= spp;
+                    film->setPixelValue(col, lin, pixelColor);
+                }
             }
-			pixelColor /= spp;
-
-            // Store the pixel color
-            film->setPixelValue(col, lin, pixelColor);
         }
     }
 
@@ -220,15 +216,17 @@ void PaintImage(Film* film)
     }
 }
 
-int main()
+int main(int argc, char* argv[])
 {
+    const std::string mode = argc > 1 ? argv[1] : "";
+    const bool compareVisibility = mode == "--compare-visibility";
     std::string separator     = "\n----------------------------------------------\n";
     std::string separatorStar = "\n**********************************************\n";
     std::cout << separator << "RT-ACG - Ray Tracer for \"Advanced Computer Graphics\"" << separator << std::endl;
 
     // Create an empty film
     Film *film;
-    film = new Film(720, 512);
+    film = compareVisibility ? new Film(180, 128) : new Film(720, 512);
 
 
     // Declare the shader
@@ -270,12 +268,47 @@ int main()
     //raytrace(cam, whittedshader, film, myScene.objectsList, myScene.LightSourceList);
     //raytrace(cam, directshader, film, myScene.objectsList, myScene.LightSourceList);
 	//raytrace(cam, areashader, film, myScene.objectsList, myScene.LightSourceList);
-    constexpr int numLightPaths = 64;
+    constexpr int numLightPaths = 250;
     constexpr int maxLightDepth = 4;
     constexpr double maxGeometry = 0.1; // Upper bound on the VPL geometry term (scene units^-2).
-    constexpr int spp = 16; // Independent area-light samples per pixel.
+    constexpr int spp = 32; // Independent area-light samples per pixel.
     VplShader vplShader(bgColor, maxGeometry);
-    vplShader.generateVPLs(*myScene.objectsList, *myScene.LightSourceList, numLightPaths, maxLightDepth);
+    vplShader.generateVPLs(*myScene.objectsList, *myScene.LightSourceList,
+                           compareVisibility ? 1024 : numLightPaths, maxLightDepth);
+    if (compareVisibility) {
+        Film groupedFilm(film->getWidth(), film->getHeight());
+        Film* grouped = &groupedFilm;
+        std::vector<LightSource*> noDirectLights;
+        auto* lightList = &noDirectLights;
+
+        auto render = [&](bool grouping, Film*& target) {
+            vplShader.setVisibilityGrouping(grouping);
+            const auto renderStart = steady_clock::now();
+            raytrace(cam, &vplShader, target, myScene.objectsList, lightList, 1);
+            const double seconds = std::chrono::duration<double>(steady_clock::now() - renderStart).count();
+            const size_t rays = vplShader.getVisibilityRayCount();
+            std::cout << '\n' << (grouping ? "Grouped" : "Exact") << " VPL shadow rays: "
+                      << rays << ", seconds: " << seconds << '\n';
+            return rays;
+        };
+        const size_t exactRays = render(false, film);
+        const size_t groupedRays = render(true, grouped);
+        double squaredError = 0;
+        double squaredReference = 0;
+        for (size_t y = 0; y < film->getHeight(); ++y) {
+            for (size_t x = 0; x < film->getWidth(); ++x) {
+                const Vector3D reference = film->getPixelValue(x, y);
+                squaredError += (grouped->getPixelValue(x, y) - reference).lengthSq();
+                squaredReference += reference.lengthSq();
+            }
+        }
+        std::cout << "Saved VPL shadow rays: " << exactRays - groupedRays
+                  << "\nLinear RGB RMSE: " << std::sqrt(squaredError / (3.0 * film->getWidth() * film->getHeight()))
+                  << "\nRelative L2 error: " << 100.0 * std::sqrt(squaredError / squaredReference) << "%\n";
+        delete film;
+        return 0;
+    }
+    vplShader.setVisibilityGrouping(mode != "--exact-visibility");
     raytrace(cam, &vplShader, film, myScene.objectsList, myScene.LightSourceList, spp);
     //raytrace(cam, pptshader, film, myScene.objectsList, myScene.LightSourceList);
     //raytrace(cam, neeshader, film, myScene.objectsList, myScene.LightSourceList);

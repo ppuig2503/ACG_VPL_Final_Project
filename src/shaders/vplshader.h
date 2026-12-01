@@ -19,10 +19,23 @@ public:
                       const std::vector<LightSource*>& lsList, int numPaths, int maxDepth);
     Vector3D computeColor(const Ray& r, const std::vector<Shape*>& objList,
                           const std::vector<LightSource*>& lsList) const override;
+    void setVisibilityGrouping(bool enabled);
+    void beginVisibilityTile() const;
+    size_t getVisibilityRayCount() const { return visibilityRayCount; }
 
 private:
+    struct VisibilityGroup
+    {
+        Intersection representative;
+        std::vector<signed char> visibility; // -1 unknown, 0 blocked, 1 visible
+    };
+
+    VisibilityGroup& findVisibilityGroup(const Intersection& hit) const;
     double maxGeometry;
     std::vector<VPL> vplList;
+    bool groupVisibility = false;
+    mutable std::vector<VisibilityGroup> visibilityGroups;
+    mutable size_t visibilityRayCount = 0;
 };
 
 #endif // VPLSHADER_H
