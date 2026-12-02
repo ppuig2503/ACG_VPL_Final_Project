@@ -8,7 +8,7 @@ class NeeShader : public Shader
 {
 public:
     NeeShader();
-    NeeShader(Vector3D hitColor, Vector3D bgColor_);
+    NeeShader(Vector3D hitColor, Vector3D bgColor_, size_t cameraDepthLimit = 4);
 
     virtual Vector3D computeColor(const Ray& r,
         const std::vector<Shape*>& objList,
@@ -16,6 +16,8 @@ public:
 
     Vector3D hitColor;
 
+private:
+    size_t cameraDepthLimit = 4;
 };
 
 #endif // NEESHADER_H

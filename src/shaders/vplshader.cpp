@@ -37,8 +37,10 @@ namespace
 
 }
 
-VplShader::VplShader(Vector3D bgColor, double maxGeometry_)
-    : Shader(bgColor), maxGeometry(std::max(0.0, maxGeometry_))
+VplShader::VplShader(Vector3D bgColor, double maxGeometry_, size_t cameraDepthLimit_,
+                     double groupDistance_, double groupNormalDot_)
+    : Shader(bgColor), maxGeometry(std::max(0.0, maxGeometry_)), cameraDepthLimit(cameraDepthLimit_),
+      groupDistance(groupDistance_), groupNormalDot(groupNormalDot_)
 {}
 
 void VplShader::generateVPLs(const std::vector<Shape*>& objList, const std::vector<LightSource*>& lsList,
@@ -111,12 +113,10 @@ void VplShader::beginVisibilityTile() const
 
 VplShader::VisibilityGroup& VplShader::findVisibilityGroup(const Intersection& hit) const
 {
-    constexpr double maxDistance = 0.15; // World units in the Cornell Box.
-    constexpr double minNormalDot = 0.99;
     for (VisibilityGroup& group : visibilityGroups) {
         const Intersection& rep = group.representative;
-        if (rep.shape == hit.shape && dot(rep.normal, hit.normal) >= minNormalDot
-            && (rep.itsPoint - hit.itsPoint).lengthSq() <= maxDistance * maxDistance)
+        if (rep.shape == hit.shape && dot(rep.normal, hit.normal) >= groupNormalDot
+            && (rep.itsPoint - hit.itsPoint).lengthSq() <= groupDistance * groupDistance)
             return group;
     }
     visibilityGroups.push_back({hit, std::vector<signed char>(vplList.size(), -1)});
@@ -125,7 +125,7 @@ VplShader::VisibilityGroup& VplShader::findVisibilityGroup(const Intersection& h
 
 Vector3D VplShader::computeColor(const Ray& r, const std::vector<Shape*>& objList, const std::vector<LightSource*>& lsList) const
 {
-    int maxDepth = 4;
+    const size_t maxDepth = cameraDepthLimit;
 	if (r.depth >= maxDepth) { // too avoid infinite recursion, we stop the recursion at a certain depth
         return bgColor;
     }

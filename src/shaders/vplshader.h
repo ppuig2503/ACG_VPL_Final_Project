@@ -13,7 +13,9 @@ struct VPL
 class VplShader : public Shader
 {
 public:
-    explicit VplShader(Vector3D bgColor = Vector3D(0.0), double maxGeometry = 1.0);
+    explicit VplShader(Vector3D bgColor = Vector3D(0.0), double maxGeometry = 1.0,
+                       size_t cameraDepthLimit = 4, double groupDistance = 0.15,
+                       double groupNormalDot = 0.99);
 
     void generateVPLs(const std::vector<Shape*>& objList,
                       const std::vector<LightSource*>& lsList, int numPaths, int maxDepth);
@@ -32,6 +34,9 @@ private:
 
     VisibilityGroup& findVisibilityGroup(const Intersection& hit) const;
     double maxGeometry;
+    size_t cameraDepthLimit;
+    double groupDistance;
+    double groupNormalDot;
     std::vector<VPL> vplList;
     bool groupVisibility = false;
     mutable std::vector<VisibilityGroup> visibilityGroups;

@@ -8,14 +8,14 @@ PptShader::PptShader() :
 {
 }
 
-PptShader::PptShader(Vector3D hitColor_, Vector3D bgColor_) :
-    Shader(bgColor_), hitColor(hitColor_)
+PptShader::PptShader(Vector3D hitColor_, Vector3D bgColor_, size_t cameraDepthLimit_) :
+    Shader(bgColor_), hitColor(hitColor_), cameraDepthLimit(cameraDepthLimit_)
 {
 }
 
 Vector3D PptShader::computeColor(const Ray& r, const std::vector<Shape*>& objList, const std::vector<LightSource*>& lsList) const
 {
-    int maxDepth = 4; // random
+    const size_t maxDepth = cameraDepthLimit;
     if (r.depth >= maxDepth) {
         return bgColor; // to change, we must return a color shooting a new ray
     }

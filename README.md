@@ -1,6 +1,70 @@
 # ACG_RayTracing
 # Advanced Computer Graphics Ray Tracing Part
 
+## Run and configure the final project
+
+The Cornell Box renderer supports Virtual Point Lights (VPL), Next Event
+Estimation (NEE) and Pure Path Tracing (PPT). On Windows, build and run from
+the repository root in PowerShell:
+
+```powershell
+cmake -S . -B build
+cmake --build build --config Release
+.\build\Release\ACG.exe --help
+.\build\Release\ACG.exe --show-config --grouped-visibility
+.\build\Release\ACG.exe --grouped-visibility
+```
+
+In Visual Studio, select **Release** before running. For a single-config
+CMake generator, configure with `-DCMAKE_BUILD_TYPE=Release`.
+
+| Argument | Scene and render |
+|---|---|
+| `--exact-visibility` | Test 1. Blue glossy sphere, exact VPL visibility, 250 light paths, 32 SPP. |
+| `--nee` | Test 2. Blue glossy sphere, NEE, 2,300 SPP. |
+| `--grouped-visibility` | Test 3. Same settings as test 1, with grouped visibility. |
+| `--compare-visibility` | Test 4. Exact and grouped visibility on the same VPLs, 180 × 128, 1,024 paths, 1 SPP. |
+| `--test-5` | Glass sphere, PPT, 4,096 SPP. |
+| `--test-6` | Glass sphere, NEE, 4,096 SPP. |
+| `--test-7` | Glass sphere, exact VPL visibility, 250 paths, 32 SPP. |
+| `--reduced-paths` | Blue glossy sphere, grouped VPL visibility, 125 paths, 32 SPP. |
+| `--reduced-spp` | Blue glossy sphere, grouped VPL visibility, 250 paths, 16 SPP. This is the default. |
+| `--nee-pilot` | Blue glossy sphere, NEE, 32 SPP. Prints timing only. |
+| `--custom` | Uses the `customSettings` block in [src/main.cpp](src/main.cpp). |
+
+Presets use **720 × 512** and a camera depth limit of **4** unless stated
+otherwise. The VPL presets use a maximum of **4 surface hits per light path**
+and **`G_max = 0.1`**. Grouping uses **4 × 4 pixel tiles**, a maximum
+distance of **0.15 world units** to the representative on the same shape,
+and a minimum normal dot product of **0.99**.
+
+To set up a new run:
+
+1. In the **Render configuration** block in `src/main.cpp`, edit
+   `customSettings`. Choose the integrator, sphere material, resolution,
+   SPP and camera depth. For VPL, also set the number and depth of the light
+   paths, the geometric clamp and the visibility mode.
+2. Set `defaultMode` to `"--custom"` to run it from the IDE without arguments,
+   or pass `--custom` in the terminal. Rebuild in Release after editing.
+3. Use `--show-config --custom` to check the settings without rendering.
+   The same command accepts any preset name.
+4. Run from the directory where you want the images. A regular render writes
+   `output.bmp` and `output.exr` and overwrites files with those names. Copy
+   them before the next run to keep a comparison.
+
+SPP counts camera evaluations per pixel and mainly controls direct-light
+noise for the current VPL camera. Light paths generate a shared set of VPLs
+once per render and affect indirect illumination. `FINAL_TIME(s)` includes
+VPL generation when applicable and excludes file writing.
+
+The comparison mode generates the VPLs once and disables direct-light
+sampling in both passes. It reports per-pass time, shadow rays, linear RGB
+RMSE and relative L2 error against the exact VPL image. It prints metrics
+without writing images. Separate normal runs draw fresh random samples.
+The comparison measures the effect of grouping on VPL visibility. The
+glass caustic on the receiving floor remains a limitation of the VPL
+estimator used here.
+
 ## Build Guide:
  
 Clone and initialize the repository 

@@ -8,14 +8,14 @@ NeeShader::NeeShader() :
 {
 }
 
-NeeShader::NeeShader(Vector3D hitColor_, Vector3D bgColor_) :
-    Shader(bgColor_), hitColor(hitColor_)
+NeeShader::NeeShader(Vector3D hitColor_, Vector3D bgColor_, size_t cameraDepthLimit_) :
+    Shader(bgColor_), hitColor(hitColor_), cameraDepthLimit(cameraDepthLimit_)
 {
 }
 
 Vector3D NeeShader::computeColor(const Ray& r, const std::vector<Shape*>& objList, const std::vector<LightSource*>& lsList) const
 {
-    int maxDepth = 4;
+    const size_t maxDepth = cameraDepthLimit;
 	if (r.depth >= maxDepth) { // too avoid infinite recursion, we stop the recursion at a certain depth
         return bgColor;
     }
