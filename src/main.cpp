@@ -1,6 +1,7 @@
 //UPF - ACG - 2026_27
 #include <iostream>
 #include <algorithm>
+#include <string_view>
 
 #include "core/film.h"
 #include "core/matrix4x4.h"
@@ -23,6 +24,7 @@
 #include "shaders/areashader.h"
 #include "shaders/pptshader.h"
 #include "shaders/neeshader.h"
+#include "shaders/vplshader.h"
 
 #include "materials/phong.h"
 #include "materials/emissive.h"
@@ -33,11 +35,10 @@
 
 using namespace std::chrono;
 
-typedef std::chrono::duration<double, std::milli> durationMs;
 
 
 void buildSceneCornellBox(Camera*& cam, Film*& film,
-    Scene myScene)
+    Scene myScene, bool useGlassSphere = true)
 {
     /* **************************** */
 /* Declare and place the camera */
@@ -94,7 +95,7 @@ void buildSceneCornellBox(Camera*& cam, Film*& film,
 
     Matrix4x4 sphereTransform2;
     sphereTransform2 = Matrix4x4::translate(Vector3D(-1.5, -offset + 3 * radius, 4));
-	Shape* s2 = new Sphere(radius, sphereTransform2, transmissive); // transmissive for it to be a glass sphere, blueglossy_80 for it to be a glossy sphere
+    Shape* s2 = new Sphere(radius, sphereTransform2, useGlassSphere ? transmissive : blueGlossy_80);
 
 	Shape* square = new Square(Vector3D(offset + 0.999, -offset - 0.2, 3.0), Vector3D(0.0, 4.0, 0.0), Vector3D(0.0, 0.0, 2.0), Vector3D(-1.0, 0.0, 0.0), mirror); // mirror for it to be a mirror, cyandiffuse for it to be a diffuse square
 
@@ -148,48 +149,38 @@ void buildSceneSphere(Camera*& cam, Film*& film,
    
 }
 
-void raytrace(Camera* &cam, Shader* &shader, Film* &film,
-              std::vector<Shape*>* &objectsList, std::vector<LightSource*>* &lightSourceList)
+void raytrace(Camera* &cam, const Shader* shader, Film* &film,
+              std::vector<Shape*>* &objectsList, std::vector<LightSource*>* &lightSourceList,
+              int spp = 256, size_t tileSize = 4)
 {
-    
-    double my_PI = 0.0;
-    double n_estimations = 0.0;
-    unsigned int sizeBar = 40;
-
     size_t resX = film->getWidth();
     size_t resY = film->getHeight();
 
     // Main raytracing loop
     // Out-most loop invariant: we have rendered lin lines
 
-	int spp = 256; //samples per pixel
-    for(size_t lin=0; lin<resY; lin++)
+    const auto* vplShader = dynamic_cast<const VplShader*>(shader);
+    for (size_t tileY = 0; tileY < resY; tileY += tileSize)
     {
-        // Show progression 
-        double progress = (double)lin / double(resY);
+        double progress = (double)tileY / double(resY);
         Utils::printProgress(progress);
 
-        // Inner loop invariant: we have rendered col columns
-        for(size_t col=0; col<resX; col++)
-        {
-            // Compute the pixel position in NDC
-            double x = (double)(col + 0.5) / resX;
-            double y = (double)(lin + 0.5) / resY;
-            // Generate the camera ray
-            Ray cameraRay = cam->generateRay(x, y);
-            Vector3D pixelColor = Vector3D(0.0);
-            int i = spp;
-            while (i > 0) {
-                // Generate the camera ray
-                Ray cameraRay = cam->generateRay(x, y);
-                // Compute ray color according to the used shader
-                pixelColor += shader->computeColor(cameraRay, *objectsList, *lightSourceList);
-                i--;
+        for (size_t tileX = 0; tileX < resX; tileX += tileSize) {
+            if (vplShader)
+                vplShader->beginVisibilityTile();
+            for (size_t lin = tileY; lin < std::min(tileY + tileSize, resY); ++lin) {
+                for (size_t col = tileX; col < std::min(tileX + tileSize, resX); ++col) {
+                    const double x = (col + 0.5) / resX;
+                    const double y = (lin + 0.5) / resY;
+                    Vector3D pixelColor(0.0);
+                    for (int sample = 0; sample < spp; ++sample) {
+                        Ray cameraRay = cam->generateRay(x, y);
+                        pixelColor += shader->computeColor(cameraRay, *objectsList, *lightSourceList);
+                    }
+                    pixelColor /= spp;
+                    film->setPixelValue(col, lin, pixelColor);
+                }
             }
-			pixelColor /= spp;
-
-            // Store the pixel color
-            film->setPixelValue(col, lin, pixelColor);
         }
     }
 
@@ -220,72 +211,224 @@ void PaintImage(Film* film)
     }
 }
 
-int main()
+// ------------------------- Render configuration -------------------------
+// 1. Pick a preset in defaultMode to change what runs from the IDE.
+//    From a terminal, pass a preset as the first argument to override it.
+// 2. For a custom run, select --custom and edit customSettings below.
+// 3. Rebuild in Release after editing this block. Use --show-config [preset]
+//    to inspect the effective settings without launching a render.
+// 4. Run from the directory where you want output.bmp and output.exr saved.
+//    Copy both files before running again if you want to keep the previous render.
+namespace
 {
-    std::string separator     = "\n----------------------------------------------\n";
-    std::string separatorStar = "\n**********************************************\n";
-    std::cout << separator << "RT-ACG - Ray Tracer for \"Advanced Computer Graphics\"" << separator << std::endl;
+    enum class Integrator { Vpl, Nee, Ppt };
 
-    // Create an empty film
-    Film *film;
-    film = new Film(720, 512);
+    struct RenderSettings
+    {
+        Integrator integrator = Integrator::Vpl;
+        bool useGlassSphere = false;  // false: blueGlossy_80, true: original glass.
+        size_t width = 720;
+        size_t height = 512;
+        int spp = 32;                  // Camera evaluations averaged per pixel.
+        size_t cameraDepth = 4;        // Depths 0 through cameraDepth - 1 can shade.
+        int lightPaths = 250;          // VPL only. One path can deposit several VPLs.
+        int lightDepth = 4;            // VPL only. Max surface hits per emitted path.
+        double maxGeometry = 0.1;      // VPL only. Clamp on the indirect geometry term.
+        bool groupVisibility = false; // VPL only. Share shadow tests at primary hits.
+        size_t tileSize = 4;           // Screen tile width/height in pixels.
+        double groupDistance = 0.15;  // Max world-space distance to the representative.
+        double groupNormalDot = 0.99; // Minimum dot product between their normals.
+        bool compareVisibility = false; // VPL only. Run exact then grouped, reusing VPLs.
+        bool saveImages = true;         // Ordinary renders and the NEE pilot.
+    };
 
+    constexpr std::string_view defaultMode = "--reduced-spp";
+    constexpr RenderSettings customSettings{
+        .integrator = Integrator::Vpl, // Choose Vpl, Nee or Ppt.
+        .useGlassSphere = false,
+        .width = 720,
+        .height = 512,
+        .spp = 32,
+        .cameraDepth = 4,
+        .lightPaths = 250,
+        .lightDepth = 4,
+        .maxGeometry = 0.1,
+        .groupVisibility = true,
+        .tileSize = 4,
+        .groupDistance = 0.15,
+        .groupNormalDot = 0.99,
+        .compareVisibility = false,
+        .saveImages = true,
+    };
 
-    // Declare the shader
-    Vector3D bgColor(0.0, 0.0, 0.0); // Background color (for rays which do not intersect anything)
-    Vector3D intersectionColor(0,0,0);
-    
-    //First Assignment
-    //Shader *shader = new IntersectionShader (intersectionColor, bgColor); //TASK 4.2 shader
-    //Shader *depthshader = new DepthShader (intersectionColor,7.5f, bgColor); //TASK 4.3 shader
-    //Shader* normalshader = new NormalShader(intersectionColor, bgColor); // TASK 4.4 shader
-    //Shader* whittedshader = new WhittedShader(intersectionColor, bgColor);
-    //Shader* directshader = new DirectShader(intersectionColor, bgColor);
-	Shader* areashader = new AreaShader(intersectionColor, bgColor);
-    //Shader* pptshader = new PptShader(intersectionColor, bgColor);
-    //Shader* neeshader = new NeeShader(intersectionColor, bgColor);
-    //(... normal, whitted) ...
+    bool selectSettings(std::string_view mode, RenderSettings& settings)
+    {
+        // Tests 1 through 7. Presets start with the defaults in RenderSettings.
+        if (mode == "--exact-visibility") {
+            // Test 1 uses the default exact VPL configuration.
+        } else if (mode == "--nee") {
+            settings.integrator = Integrator::Nee;
+            settings.spp = 2300; // Test 2. Calibrated against the measured time of test 1.
+        } else if (mode == "--grouped-visibility") {
+            settings.groupVisibility = true; // Test 3.
+        } else if (mode == "--compare-visibility") {
+            settings.width = 180; // Test 4. Compare the same list of VPLs, indirect only.
+            settings.height = 128;
+            settings.spp = 1;
+            settings.lightPaths = 1024;
+            settings.compareVisibility = true;
+        } else if (mode == "--test-5" || mode == "--test-6") {
+            settings.integrator = mode == "--test-5" ? Integrator::Ppt : Integrator::Nee;
+            settings.useGlassSphere = true;
+            settings.spp = 4096; // Starting point for the caustic comparison.
+        } else if (mode == "--test-7") {
+            settings.useGlassSphere = true; // Exact VPLs with the original glass sphere.
+        } else if (mode == "--reduced-paths") {
+            settings.lightPaths = 125;
+            settings.groupVisibility = true;
+        } else if (mode == "--reduced-spp" || mode == "--reduced-vpl") {
+            settings.spp = 16;
+            settings.groupVisibility = true;
+        } else if (mode == "--nee-pilot") {
+            settings.integrator = Integrator::Nee;
+            settings.spp = 32;
+            settings.saveImages = false;
+        } else if (mode == "--custom") {
+            settings = customSettings;
+        } else {
+            return false;
+        }
+        return true;
+    }
 
-  
-
-    // Build the scene---------------------------------------------------------
-    // 
-    // Declare pointers to all the variables which describe the scene
-    Camera* cam;
-    Scene myScene;
-    //Create Scene Geometry and Illumiantion
-    //buildSceneSphere(cam, film, myScene); //Task 2,3,4;
-    buildSceneCornellBox(cam, film, myScene); //Task 5
-
-    //---------------------------------------------------------------------------
-
-    //Paint Image ONLY TASK 1
-    //PaintImage(film);
-
-    // Launch some rays! TASK 2,3,...   
-    auto start = high_resolution_clock::now();
-    //raytrace(cam, shader, film, myScene.objectsList, myScene.LightSourceList);// TASK 4.2
-    //raytrace(cam, depthshader, film, myScene.objectsList, myScene.LightSourceList); //TASK 4.3
-    //raytrace(cam, normalshader, film, myScene.objectsList, myScene.LightSourceList); //TASK 4.4
-    //raytrace(cam, whittedshader, film, myScene.objectsList, myScene.LightSourceList);
-    //raytrace(cam, directshader, film, myScene.objectsList, myScene.LightSourceList);
-	raytrace(cam, areashader, film, myScene.objectsList, myScene.LightSourceList);
-    //raytrace(cam, pptshader, film, myScene.objectsList, myScene.LightSourceList);
-    //raytrace(cam, neeshader, film, myScene.objectsList, myScene.LightSourceList);
-    auto stop = high_resolution_clock::now();
-
-    
-
-    // Save the final result to file
-    std::cout << "\n\nSaving the result to file output.bmp\n" << std::endl;
-    film->save();
-    film->saveEXR();
-
-    float durationS = (durationMs(stop - start) / 1000.0).count() ;
-    std::cout <<  "FINAL_TIME(s): " << durationS << std::endl;
-
-
-    std::cout << "\n\n" << std::endl;
-    return 0;
+    void printUsage()
+    {
+        std::cout << "Usage: ACG [preset] or ACG --show-config [preset]\n"
+                  << "Default preset: " << defaultMode << "\n"
+                  << "  --exact-visibility    Test 1: exact VPLs, glossy sphere\n"
+                  << "  --nee                 Test 2: NEE, glossy sphere, 2300 SPP\n"
+                  << "  --grouped-visibility  Test 3: grouped VPLs, glossy sphere\n"
+                  << "  --compare-visibility  Test 4: paired indirect-light benchmark\n"
+                  << "  --test-5              Test 5: pure path tracing with glass, 4096 SPP\n"
+                  << "  --test-6              Test 6: NEE with glass, 4096 SPP\n"
+                  << "  --test-7              Test 7: exact VPLs with glass\n"
+                  << "  --reduced-paths       Grouped VPLs with 125 paths and 32 SPP\n"
+                  << "  --reduced-spp         Grouped VPLs with 250 paths and 16 SPP\n"
+                  << "  --nee-pilot           NEE at 32 SPP, timing only\n"
+                  << "  --custom              Use customSettings in src/main.cpp\n";
+    }
 }
 
+int main(int argc, char* argv[])
+{
+    const std::string_view argument = argc > 1 ? argv[1] : defaultMode;
+    if (argument == "--help") {
+        printUsage();
+        return 0;
+    }
+    const bool showConfig = argument == "--show-config";
+    const std::string_view mode = showConfig ? (argc > 2 ? argv[2] : defaultMode) : argument;
+    RenderSettings settings;
+    if (argc > (showConfig ? 3 : 2) || !selectSettings(mode, settings)) {
+        printUsage();
+        return 1;
+    }
+    if (settings.width == 0 || settings.height == 0 || settings.spp < 1
+        || settings.cameraDepth == 0 || settings.tileSize == 0
+        || settings.lightPaths < 0 || settings.lightDepth < 0 || settings.maxGeometry < 0.0
+        || settings.groupDistance < 0.0 || settings.groupNormalDot < -1.0 || settings.groupNormalDot > 1.0
+        || (settings.compareVisibility && settings.integrator != Integrator::Vpl)) {
+        std::cerr << "Invalid render settings. Check the configuration block in src/main.cpp.\n";
+        return 1;
+    }
+
+    const char* integratorName = settings.integrator == Integrator::Vpl ? "VPL"
+        : settings.integrator == Integrator::Nee ? "NEE" : "Pure path tracing";
+    std::cout << "ACG " << mode << " | " << integratorName
+              << " | " << settings.width << "x" << settings.height << " | " << settings.spp << " SPP"
+              << " | sphere: " << (settings.useGlassSphere ? "glass" : "blueGlossy_80")
+              << " | camera depth: " << settings.cameraDepth << " | tile: " << settings.tileSize << '\n';
+    if (settings.integrator == Integrator::Vpl) {
+        std::cout << "VPL paths: " << settings.lightPaths << " | light depth: " << settings.lightDepth
+                  << " | G_max: " << settings.maxGeometry << " | visibility: "
+                  << (settings.compareVisibility ? "exact + grouped" : settings.groupVisibility ? "grouped" : "exact")
+                  << " | group distance: " << settings.groupDistance
+                  << " | minimum normal dot: " << settings.groupNormalDot << '\n';
+    }
+    std::cout << "Save BMP/EXR: " << (settings.saveImages && !settings.compareVisibility ? "yes" : "no") << '\n';
+    if (showConfig)
+        return 0;
+
+    Film image(settings.width, settings.height);
+    Film* film = &image;
+    Camera* cam;
+    Scene myScene;
+    buildSceneCornellBox(cam, film, myScene, settings.useGlassSphere);
+
+    // Lab 2 alternatives are still available in the framework. For a manual
+    // lab exercise, use buildSceneSphere or PaintImage above, or construct an
+    // IntersectionShader, DepthShader, NormalShader, WhittedShader, DirectShader
+    // or AreaShader here and pass it to raytrace.
+    const Vector3D bgColor(0.0);
+    const Vector3D intersectionColor(0.0);
+    const auto start = steady_clock::now();
+    if (settings.integrator == Integrator::Nee) {
+        NeeShader shader(intersectionColor, bgColor, settings.cameraDepth);
+        raytrace(cam, &shader, film, myScene.objectsList, myScene.LightSourceList, settings.spp, settings.tileSize);
+    } else if (settings.integrator == Integrator::Ppt) {
+        PptShader shader(intersectionColor, bgColor, settings.cameraDepth);
+        raytrace(cam, &shader, film, myScene.objectsList, myScene.LightSourceList, settings.spp, settings.tileSize);
+    } else {
+        VplShader vplShader(bgColor, settings.maxGeometry, settings.cameraDepth,
+                            settings.groupDistance, settings.groupNormalDot);
+        vplShader.generateVPLs(*myScene.objectsList, *myScene.LightSourceList, settings.lightPaths, settings.lightDepth);
+        if (settings.compareVisibility) {
+            Film groupedFilm(film->getWidth(), film->getHeight());
+            Film* grouped = &groupedFilm;
+            // Keep the emitted VPLs and disable direct-light sampling for both passes.
+            std::vector<LightSource*> noDirectLights;
+            auto* lightList = &noDirectLights;
+            auto render = [&](bool grouping, Film*& target) {
+                vplShader.setVisibilityGrouping(grouping);
+                const auto renderStart = steady_clock::now();
+                raytrace(cam, &vplShader, target, myScene.objectsList, lightList, settings.spp, settings.tileSize);
+                const double seconds = std::chrono::duration<double>(steady_clock::now() - renderStart).count();
+                const size_t rays = vplShader.getVisibilityRayCount();
+                std::cout << '\n' << (grouping ? "Grouped" : "Exact") << " VPL shadow rays: "
+                          << rays << ", seconds: " << seconds << '\n';
+                return rays;
+            };
+            const size_t exactRays = render(false, film);
+            const size_t groupedRays = render(true, grouped);
+            double squaredError = 0;
+            double squaredReference = 0;
+            for (size_t y = 0; y < film->getHeight(); ++y) {
+                for (size_t x = 0; x < film->getWidth(); ++x) {
+                    const Vector3D reference = film->getPixelValue(x, y);
+                    squaredError += (grouped->getPixelValue(x, y) - reference).lengthSq();
+                    squaredReference += reference.lengthSq();
+                }
+            }
+            // RMSE is per RGB channel. Relative L2 normalizes by the exact image.
+            std::cout << "Saved VPL shadow rays: " << exactRays - groupedRays
+                      << "\nLinear RGB RMSE: " << std::sqrt(squaredError / (3.0 * film->getWidth() * film->getHeight()));
+            if (squaredReference > 0.0)
+                std::cout << "\nRelative L2 error: " << 100.0 * std::sqrt(squaredError / squaredReference) << "%\n";
+            else
+                std::cout << "\nRelative L2 error: undefined (zero reference)\n";
+            return 0;
+        }
+        vplShader.setVisibilityGrouping(settings.groupVisibility);
+        raytrace(cam, &vplShader, film, myScene.objectsList, myScene.LightSourceList, settings.spp, settings.tileSize);
+        std::cout << "\nVPL shadow rays: " << vplShader.getVisibilityRayCount() << '\n';
+    }
+    const auto stop = steady_clock::now();
+
+    if (settings.saveImages) {
+        std::cout << "\nSaving output.bmp and output.exr\n";
+        film->save();
+        film->saveEXR();
+    }
+    // Includes VPL generation when applicable. File writing is outside the timer.
+    std::cout << "\nFINAL_TIME(s): " << std::chrono::duration<double>(stop - start).count() << '\n';
+}
